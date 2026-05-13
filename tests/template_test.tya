@@ -1,0 +1,45 @@
+import unittest
+import file as file
+import slim
+
+class TemplateTest extends TestCase
+  test_basic_nested_and_shorthand = ->
+    source = "html\n  body\n    div#main.content.primary\n      h1 Hello"
+    got = Template.render(source, {})
+    self.assert_equal("<html><body><div id=\"main\" class=\"content primary\"><h1>Hello</h1></div></body></html>", got, "nested")
+
+  test_attrs_escape_interpolation_and_raw = ->
+    data = { user: { name: "<Ada>", url: "/u?a=1&b=2", active: true, bio: "<strong>ok</strong>" } }
+    got = Template.render("a href=user.url title=user.name Link " + chr(35) + chr(123) + "user.name" + chr(125) + "\ninput type=\"checkbox\" checked=user.active\np = user.name\n== user.bio", data)
+    self.assert_equal("<a href=\"/u?a=1&amp;b=2\" title=\"&lt;Ada&gt;\">Link &lt;Ada&gt;</a><input type=\"checkbox\" checked=\"checked\"></input><p>&lt;Ada&gt;</p><strong>ok</strong>", got, "escape")
+
+  test_if_else_and_for = ->
+    data = { user: { admin: false }, items: [{ name: "a" }, { name: "b" }] }
+    source = "- if user.admin\n  p Admin\n- else\n  p User\nul\n  - for item in items\n    li = item.name"
+    got = Template.render(source, data)
+    self.assert_equal("<p>User</p><ul><li>a</li><li>b</li></ul>", got, "control")
+
+  test_missing_strict_comments_and_text = ->
+    got = Template.render("/ hidden\np Hello, " + chr(35) + chr(123) + "missing" + chr(125) + "\n| <raw>", {})
+    self.assert_equal("<p>Hello, </p>&lt;raw&gt;", got, "missing")
+    self.assert_raises(-> Template.render("p = missing", {}, { strict: true }), "missing")
+
+  test_partials = ->
+    got = Template.render("ul\n  - for item in items\n    == render \"row\", item", {
+      items: [{ name: "a" }, { name: "b" }]
+    }, {
+      partials: { row: "li = name" }
+    })
+    self.assert_equal("<ul><li>a</li><li>b</li></ul>", got, "partials")
+
+  test_file_partial_and_render_file = ->
+    file.File.write("tests/fixtures/page.slim", "main\n  == render \"row\", user")
+    file.File.write("tests/fixtures/partials/row.slim", "p = name")
+    got = Template.render_file("tests/fixtures/page.slim", { user: { name: "Tya" } }, { partials_dir: "tests/fixtures/partials" })
+    self.assert_equal("<main><p>Tya</p></main>", got, "file partial")
+    self.assert_raises(-> Template.render("== render \"../bad\", user", { user: {} }, { partials_dir: "tests/fixtures/partials" }), "invalid partial path")
+
+  test_errors = ->
+    self.assert_raises(-> Template.render("\tp Bad", {}), "tabs")
+    self.assert_raises(-> Template.render("p\n   span Bad", {}), "indentation")
+    self.assert_raises(-> Template.render("p a=b=c", {}), "malformed attribute")

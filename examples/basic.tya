@@ -1,0 +1,6 @@
+import slim
+
+html = Template.render("html\n  body\n    h1 Hello\n    p Welcome, " + chr(35) + chr(123) + "user.name" + chr(125), {
+  user: { name: "Tya" }
+})
+println(html)

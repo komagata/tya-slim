@@ -1,0 +1,394 @@
+import file as file
+import path as path
+
+class Template
+  static render = source, data, options ->
+    if options == nil
+      options = {}
+    lines = source.lines()
+    env = { data: data, locals: {}, options: options }
+    result = Template.render_block(lines, 0, 0, env)
+    return result["html"]
+
+  static render_file = file_path, data, options ->
+    if options == nil
+      options = {}
+    return Template.render(file.File.read(file_path), data, options)
+
+  static render_block = lines, index, indent, env ->
+    out = ""
+    i = index
+    while i < lines.len()
+      line = lines[i]
+      if line.trim() == ""
+        i = i + 1
+      else
+        current = Template.indent_of(line)
+        if current < indent
+          return { html: out, index: i }
+        if current > indent
+          Template.syntax(i, current, "invalid indentation")
+        body = Template.ltrim(line)
+        if body.starts_with("/")
+          i = i + 1
+        elseif body.starts_with("- if ")
+          result = Template.render_if(lines, i, indent, body, env)
+          out = out + result["html"]
+          i = result["index"]
+        elseif body.starts_with("- for ")
+          result = Template.render_for(lines, i, indent, body, env)
+          out = out + result["html"]
+          i = result["index"]
+        elseif body.starts_with("- else")
+          return { html: out, index: i }
+        else
+          result = Template.render_line(lines, i, indent, body, env)
+          out = out + result["html"]
+          i = result["index"]
+    return { html: out, index: i }
+
+  static render_if = lines, index, indent, body, env ->
+    cond = Template.slice(body, 5, body.byte_len()).trim()
+    then_result = Template.render_block(lines, index + 1, indent + 2, env)
+    next = then_result["index"]
+    else_html = ""
+    if next < lines.len() and Template.indent_of(lines[next]) == indent and Template.ltrim(lines[next]).starts_with("- else")
+      else_result = Template.render_block(lines, next + 1, indent + 2, env)
+      else_html = else_result["html"]
+      next = else_result["index"]
+    if Template.truthy(Template.eval(cond, env))
+      return { html: then_result["html"], index: next }
+    return { html: else_html, index: next }
+
+  static render_for = lines, index, indent, body, env ->
+    text = Template.slice(body, 6, body.byte_len()).trim()
+    parts = text.split(" ")
+    if parts.len() != 3 or parts[1] != "in"
+      Template.syntax(index, indent, "invalid for")
+    name = parts[0]
+    values = Template.eval(parts[2], env)
+    body_start = index + 1
+    probe = Template.render_block(lines, body_start, indent + 2, env)
+    next = probe["index"]
+    out = ""
+    if values == nil
+      return { html: out, index: next }
+    for item in values
+      locals = Template.copy_dict(env["locals"])
+      locals[name] = item
+      child_env = { data: env["data"], locals: locals, options: env["options"] }
+      result = Template.render_block(lines, body_start, indent + 2, child_env)
+      out = out + result["html"]
+    return { html: out, index: next }
+
+  static render_line = lines, index, indent, body, env ->
+    if body.starts_with("doctype html")
+      return { html: "<!DOCTYPE html>", index: index + 1 }
+    if body.starts_with("== render ")
+      return { html: Template.render_partial(Template.slice(body, 10, body.byte_len()).trim(), env), index: index + 1 }
+    if body.starts_with("== ")
+      return { html: Template.eval(Template.slice(body, 3, body.byte_len()).trim(), env).to_s(), index: index + 1 }
+    if body.starts_with("= ")
+      return { html: Template.escape(Template.eval(Template.slice(body, 2, body.byte_len()).trim(), env).to_s()), index: index + 1 }
+    if body.starts_with("|")
+      return { html: Template.interpolate(Template.slice(body, 1, body.byte_len()).trim(), env), index: index + 1 }
+    parsed = Template.parse_tag(body, index, indent)
+    child = Template.render_block(lines, index + 1, indent + 2, env)
+    markup = "<" + parsed["tag"] + Template.attrs_html(parsed["attrs"], env) + ">"
+    markup = markup + Template.render_text(parsed["text"], env) + child["html"] + "</" + parsed["tag"] + ">"
+    return { html: markup, index: child["index"] }
+
+  static parse_tag = body, line, indent ->
+    token = body.split(" ")[0]
+    tag = ""
+    id = ""
+    classes = []
+    i = 0
+    while i < token.byte_len()
+      c = token[i]
+      if c == "#" or c == "."
+        break
+      tag = tag + c
+      i = i + 1
+    if tag == ""
+      tag = "div"
+    while i < token.byte_len()
+      marker = token[i]
+      i = i + 1
+      value = ""
+      while i < token.byte_len() and token[i] != "#" and token[i] != "."
+        value = value + token[i]
+        i = i + 1
+      if value == ""
+        Template.syntax(line, indent, "malformed shorthand")
+      if marker == "#"
+        id = value
+      else
+        classes.push(value)
+    attrs = {}
+    if id != ""
+      attrs["id"] = "\"" + id + "\""
+    if classes.len() > 0
+      attrs["class"] = "\"" + classes.join(" ") + "\""
+    rest = Template.slice(body, token.byte_len(), body.byte_len()).trim()
+    text = Template.parse_attrs(rest, attrs)
+    return { tag: tag, attrs: attrs, text: text }
+
+  static parse_attrs = rest, attrs ->
+    if rest == ""
+      return ""
+    if rest.starts_with("= ") or rest.starts_with("== ")
+      return rest
+    parts = rest.split(" ")
+    text = []
+    in_text = false
+    for part in parts
+      if in_text
+        text.push(part)
+      elseif part.contains("=")
+        eq = Template.find(part, "=")
+        if eq <= 0
+          raise "slim.render: malformed attribute"
+        value = Template.slice(part, eq + 1, part.byte_len())
+        if value.contains("=")
+          raise "slim.render: malformed attribute"
+        attrs[Template.slice(part, 0, eq)] = value
+      else
+        in_text = true
+        text.push(part)
+    return text.join(" ")
+
+  static attrs_html = attrs, env ->
+    out = ""
+    keys = attrs.keys()
+    for key in keys
+      value = Template.attr_value(key, attrs[key], env)
+      if value["render"]
+        out = out + " " + key + "=\"" + Template.escape(value["value"].to_s()) + "\""
+    return out
+
+  static attr_value = key, raw, env ->
+    if raw == "true"
+      return { render: true, value: raw }
+    if raw == "false" or raw == "nil"
+      return { render: false, value: "" }
+    if raw.byte_len() >= 2 and raw[0] == "\"" and raw[raw.byte_len() - 1] == "\""
+      return { render: true, value: Template.slice(raw, 1, raw.byte_len() - 1) }
+    value = Template.eval(raw, env)
+    if value == true
+      return { render: true, value: key }
+    if value == false or value == nil
+      return { render: false, value: "" }
+    return { render: true, value: value }
+
+  static render_text = text, env ->
+    if text == ""
+      return ""
+    if text.starts_with("== ")
+      return Template.eval(Template.slice(text, 3, text.byte_len()).trim(), env).to_s()
+    if text.starts_with("= ")
+      return Template.escape(Template.eval(Template.slice(text, 2, text.byte_len()).trim(), env).to_s())
+    return Template.interpolate(text, env)
+
+  static render_partial = spec, env ->
+    comma = Template.find(spec, ",")
+    if comma < 0
+      raise "slim.render: invalid partial"
+    name_expr = Template.slice(spec, 0, comma).trim()
+    ctx_expr = Template.slice(spec, comma + 1, spec.byte_len()).trim()
+    name = Template.eval(name_expr, env).to_s()
+    ctx = Template.eval(ctx_expr, env)
+    options = env["options"]
+    if options.has?( "partials") and options["partials"].has?(name)
+      return Template.render(options["partials"][name], ctx, options)
+    if options.has?("partials_dir")
+      if name.contains("..") or name.starts_with("/")
+        raise "slim.render: invalid partial path"
+      partial_path = path.Path.join([options["partials_dir"], name + ".slim"])
+      return Template.render_file(partial_path, ctx, options)
+    if Template.strict(options)
+      raise "slim.render: missing partial " + name
+    return ""
+
+  static interpolate = text, env ->
+    out = ""
+    i = 0
+    while i < text.byte_len()
+      if i + 1 < text.byte_len() and text[i] == "#" and text[i + 1] == chr(123)
+        close = Template.find_from(text, chr(125), i + 2)
+        if close < 0
+          raise "slim.render: unclosed interpolation"
+        expr = Template.slice(text, i + 2, close)
+        out = out + Template.escape(Template.eval(expr, env).to_s())
+        i = close + 1
+      else
+        out = out + Template.escape(text[i])
+        i = i + 1
+    return out
+
+  static eval = expr, env ->
+    text = expr.trim()
+    if text.starts_with("not ")
+      return not Template.truthy(Template.eval(Template.slice(text, 4, text.byte_len()), env))
+    if text.contains("!=")
+      parts = text.split("!=")
+      return Template.eval(parts[0], env) != Template.eval(parts[1], env)
+    if text.contains("==")
+      parts = text.split("==")
+      return Template.eval(parts[0], env) == Template.eval(parts[1], env)
+    if text == "true"
+      return true
+    if text == "false"
+      return false
+    if text == "nil"
+      return nil
+    if text.byte_len() >= 2 and text[0] == "\"" and text[text.byte_len() - 1] == "\""
+      return Template.slice(text, 1, text.byte_len() - 1)
+    if Template.number?(text)
+      return text.to_f()
+    found = Template.lookup(text, env)
+    if found["ok"]
+      return found["value"]
+    return ""
+
+  static lookup = expr, env ->
+    parts = Template.path_parts(expr.trim())
+    if parts.len() == 0
+      return { ok: false, value: "" }
+    value = nil
+    ok = false
+    first = parts[0]
+    if env["locals"].has?(first)
+      value = env["locals"][first]
+      ok = true
+    elseif env["data"].has?(first)
+      value = env["data"][first]
+      ok = true
+    if not ok
+      if Template.strict(env["options"])
+        raise "slim.render: missing " + expr.trim()
+      return { ok: false, value: "" }
+    i = 1
+    while i < parts.len()
+      key = parts[i]
+      if Template.number?(key)
+        value = value[key.to_i()]
+      elseif value != nil and value.has?(key)
+        value = value[key]
+      else
+        if Template.strict(env["options"])
+          raise "slim.render: missing " + expr.trim()
+        return { ok: false, value: "" }
+      i = i + 1
+    return { ok: true, value: value }
+
+  static path_parts = text ->
+    parts = []
+    cur = ""
+    i = 0
+    while i < text.byte_len()
+      c = text[i]
+      if c == "."
+        if cur != ""
+          parts.push(cur)
+        cur = ""
+      elseif c == "["
+        if cur != ""
+          parts.push(cur)
+          cur = ""
+        i = i + 1
+        idx = ""
+        while i < text.byte_len() and text[i] != "]"
+          idx = idx + text[i]
+          i = i + 1
+        parts.push(idx)
+      else
+        cur = cur + c
+      i = i + 1
+    if cur != ""
+      parts.push(cur)
+    return parts
+
+  static indent_of = line ->
+    count = 0
+    i = 0
+    while i < line.byte_len() and line[i] == " "
+      count = count + 1
+      i = i + 1
+    if i < line.byte_len() and line[i] == "\t"
+      Template.syntax(i, count, "tabs are not allowed")
+    if count % 2 != 0
+      Template.syntax(i, count, "indentation must use two spaces")
+    return count
+
+  static ltrim = text ->
+    i = 0
+    while i < text.byte_len() and text[i] == " "
+      i = i + 1
+    return Template.slice(text, i, text.byte_len())
+
+  static escape = text ->
+    out = ""
+    i = 0
+    while i < text.byte_len()
+      c = text[i]
+      if c == "&"
+        out = out + "&amp;"
+      elseif c == "<"
+        out = out + "&lt;"
+      elseif c == ">"
+        out = out + "&gt;"
+      elseif c == "\""
+        out = out + "&quot;"
+      elseif c == "'"
+        out = out + "&#39;"
+      else
+        out = out + c
+      i = i + 1
+    return out
+
+  static truthy = value ->
+    return value != nil and value != false and value != ""
+
+  static strict = options ->
+    return options.has?("strict") and options["strict"]
+
+  static number? = text ->
+    if text == ""
+      return false
+    digits = "0123456789."
+    i = 0
+    while i < text.byte_len()
+      c = text[i]
+      if not digits.contains(c)
+        return false
+      i = i + 1
+    return true
+
+  static find = text, needle ->
+    return Template.find_from(text, needle, 0)
+
+  static find_from = text, needle, start ->
+    i = start
+    while i + needle.byte_len() <= text.byte_len()
+      if Template.slice(text, i, i + needle.byte_len()) == needle
+        return i
+      i = i + 1
+    return -1
+
+  static slice = text, start, finish ->
+    out = ""
+    i = start
+    while i < finish
+      out = out + text[i]
+      i = i + 1
+    return out
+
+  static copy_dict = value ->
+    out = {}
+    for entry in value.entries()
+      out[entry[0]] = entry[1]
+    return out
+
+  static syntax = line, col, message ->
+    raise "slim.render:" + (line + 1).to_s() + ":" + (col + 1).to_s() + ": " + message

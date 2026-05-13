@@ -1,0 +1,3 @@
+import slim
+
+println(Template.render("p Hello", {}))

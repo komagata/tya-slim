@@ -1,0 +1,5 @@
+name = "slim_consumer"
+version = "0.1.0"
+
+[dependencies]
+slim = { path = "../../.." }

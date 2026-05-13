@@ -1,0 +1,6 @@
+import slim
+
+html = Template.render("form action=\"/save\"\n  label Name\n  input type=\"text\" value=user.name\n  input type=\"checkbox\" checked=user.active\n  button Save", {
+  user: { name: "Tya", active: true }
+})
+println(html)
