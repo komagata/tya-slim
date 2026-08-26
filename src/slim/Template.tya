@@ -13,7 +13,7 @@ class Template
   static render_file = file_path, data, options ->
     if options == nil
       options = {}
-    return Template.render(file.File.read(file_path), data, options)
+    return Template.render(file.File().read(file_path), data, options)
 
   static render_block = lines, index, indent, env ->
     out = ""
@@ -148,10 +148,10 @@ class Template
       elseif part.contains("=")
         eq = Template.find(part, "=")
         if eq <= 0
-          raise "slim.render: malformed attribute"
+          raise error("slim.render: malformed attribute")
         value = Template.slice(part, eq + 1, part.byte_len())
         if value.contains("=")
-          raise "slim.render: malformed attribute"
+          raise error("slim.render: malformed attribute")
         attrs[Template.slice(part, 0, eq)] = value
       else
         in_text = true
@@ -193,7 +193,7 @@ class Template
   static render_partial = spec, env ->
     comma = Template.find(spec, ",")
     if comma < 0
-      raise "slim.render: invalid partial"
+      raise error("slim.render: invalid partial")
     name_expr = Template.slice(spec, 0, comma).trim()
     ctx_expr = Template.slice(spec, comma + 1, spec.byte_len()).trim()
     name = Template.eval(name_expr, env).to_s()
@@ -203,11 +203,11 @@ class Template
       return Template.render(options["partials"][name], ctx, options)
     if options.has?("partials_dir")
       if name.contains("..") or name.starts_with("/")
-        raise "slim.render: invalid partial path"
-      partial_path = path.Path.join([options["partials_dir"], name + ".slim"])
+        raise error("slim.render: invalid partial path")
+      partial_path = path.Path().join([options["partials_dir"], name + ".slim"])
       return Template.render_file(partial_path, ctx, options)
     if Template.strict(options)
-      raise "slim.render: missing partial " + name
+      raise error("slim.render: missing partial " + name)
     return ""
 
   static interpolate = text, env ->
@@ -217,7 +217,7 @@ class Template
       if i + 1 < text.byte_len() and text[i] == "#" and text[i + 1] == chr(123)
         close = Template.find_from(text, chr(125), i + 2)
         if close < 0
-          raise "slim.render: unclosed interpolation"
+          raise error("slim.render: unclosed interpolation")
         expr = Template.slice(text, i + 2, close)
         out = out + Template.escape(Template.eval(expr, env).to_s())
         i = close + 1
@@ -266,7 +266,7 @@ class Template
       ok = true
     if not ok
       if Template.strict(env["options"])
-        raise "slim.render: missing " + expr.trim()
+        raise error("slim.render: missing " + expr.trim())
       return { ok: false, value: "" }
     i = 1
     while i < parts.len()
@@ -277,7 +277,7 @@ class Template
         value = value[key]
       else
         if Template.strict(env["options"])
-          raise "slim.render: missing " + expr.trim()
+          raise error("slim.render: missing " + expr.trim())
         return { ok: false, value: "" }
       i = i + 1
     return { ok: true, value: value }
@@ -391,4 +391,4 @@ class Template
     return out
 
   static syntax = line, col, message ->
-    raise "slim.render:" + (line + 1).to_s() + ":" + (col + 1).to_s() + ": " + message
+    raise error("slim.render:" + (line + 1).to_s() + ":" + (col + 1).to_s() + ": " + message)

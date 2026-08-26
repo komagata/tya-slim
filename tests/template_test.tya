@@ -33,8 +33,8 @@ class TemplateTest extends TestCase
     self.assert_equal("<ul><li>a</li><li>b</li></ul>", got, "partials")
 
   test_file_partial_and_render_file = ->
-    file.File.write("tests/fixtures/page.slim", "main\n  == render \"row\", user")
-    file.File.write("tests/fixtures/partials/row.slim", "p = name")
+    file.File().write("tests/fixtures/page.slim", "main\n  == render \"row\", user")
+    file.File().write("tests/fixtures/partials/row.slim", "p = name")
     got = Template.render_file("tests/fixtures/page.slim", { user: { name: "Tya" } }, { partials_dir: "tests/fixtures/partials" })
     self.assert_equal("<main><p>Tya</p></main>", got, "file partial")
     self.assert_raises(-> Template.render("== render \"../bad\", user", { user: {} }, { partials_dir: "tests/fixtures/partials" }), "invalid partial path")
